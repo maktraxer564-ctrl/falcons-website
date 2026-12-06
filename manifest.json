@@ -1,7 +1,7 @@
 {
-  "name": "FALCONS — Панель управления",
-  "short_name": "FALCONS",
-  "description": "Панель управления кланом FALCONS",
+  "name": "PARADOX — Панель управления",
+  "short_name": "PARADOX",
+  "description": "Панель управления кланом PARADOX",
   "lang": "ru",
   "start_url": "/",
   "scope": "/",

@@ -1,4 +1,4 @@
-# FALCONS Dashboard v0.2
+# PARADOX Dashboard v0.2
 
 Uses the newly supplied dashboard HTML, with Flask and Discord OAuth2 login.
 

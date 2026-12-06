@@ -2,6 +2,7 @@ import os
 import hmac
 import time
 import secrets
+import shutil
 import sqlite3
 import json
 import re
@@ -48,14 +49,22 @@ MAX_STAFF = 500
 SESSION_MAX_UNVERIFIED = 3600
 STAFF_FRESH_SECONDS = 25 * 60
 
-DB_PATH = os.environ.get("DB_PATH", "/data/falcons.db")
+DB_PATH = os.environ.get("DB_PATH", "/data/paradox.db")
 try:
     Path(DB_PATH).parent.mkdir(parents=True, exist_ok=True)
 except Exception:
-    DB_PATH = "./falcons.db"
+    DB_PATH = "./paradox.db"
 
-MSG_NO_ROLE = "Доступ запрещён. Для входа в панель FALCONS нужна роль TICKET STAFF или выше (MODERATOR, COLLER, DEPUTY, LEADER). Обратись к администрации."
-MSG_NOT_IN_GUILD = "Доступ запрещён: ты не состоишь на Discord-сервере FALCONS."
+# One-time, non-destructive migration from the old database name.
+LEGACY_DB_PATH = os.path.join(os.path.dirname(os.path.abspath(DB_PATH)) or ".", "falcons.db")
+if not os.path.exists(DB_PATH) and os.path.exists(LEGACY_DB_PATH):
+    try:
+        shutil.copy2(LEGACY_DB_PATH, DB_PATH)
+    except Exception:
+        pass
+
+MSG_NO_ROLE = "Доступ запрещён. Для входа в панель PARADOX нужна роль TICKET STAFF или выше (MODERATOR, COLLER, DEPUTY, LEADER). Обратись к администрации."
+MSG_NOT_IN_GUILD = "Доступ запрещён: ты не состоишь на Discord-сервере PARADOX."
 MSG_UNAVAILABLE = "Проверка роли временно недоступна. Попробуй позже."
 MSG_NOT_CONFIGURED = "Проверка ролей не настроена. Обратись к администрации."
 MSG_REVOKED = "Доступ закрыт: у тебя больше нет роли TICKET STAFF или выше."
@@ -470,7 +479,7 @@ def discord_callback():
 
 @app.post("/api/update-stats")
 def update_stats():
-    provided = request.headers.get("X-Falcons-Secret", "")
+    provided = request.headers.get("X-Paradox-Secret") or request.headers.get("X-Falcons-Secret") or ""
     if not API_SECRET_KEY or not hmac.compare_digest(provided.encode(), API_SECRET_KEY.encode()):
         return jsonify({"ok": False, "error": "unauthorized"}), 401
     data = request.get_json(silent=True)
@@ -512,7 +521,7 @@ def update_stats():
 
 @app.post("/api/update-staff")
 def update_staff():
-    provided = request.headers.get("X-Falcons-Secret", "")
+    provided = request.headers.get("X-Paradox-Secret") or request.headers.get("X-Falcons-Secret") or ""
     if not API_SECRET_KEY or not hmac.compare_digest(provided.encode(), API_SECRET_KEY.encode()):
         return jsonify({"ok": False, "error": "unauthorized"}), 401
     data = request.get_json(silent=True)
@@ -554,7 +563,7 @@ def update_staff():
 
 @app.post("/api/update-tickets")
 def update_tickets():
-    provided = request.headers.get("X-Falcons-Secret", "")
+    provided = request.headers.get("X-Paradox-Secret") or request.headers.get("X-Falcons-Secret") or ""
     if not API_SECRET_KEY or not hmac.compare_digest(provided.encode(), API_SECRET_KEY.encode()):
         return jsonify({"ok": False, "error": "unauthorized"}), 401
     data = request.get_json(silent=True)
@@ -605,7 +614,7 @@ def update_tickets():
 
 @app.post("/api/update-invites")
 def update_invites():
-    provided = request.headers.get("X-Falcons-Secret", "")
+    provided = request.headers.get("X-Paradox-Secret") or request.headers.get("X-Falcons-Secret") or ""
     if not API_SECRET_KEY or not hmac.compare_digest(provided.encode(), API_SECRET_KEY.encode()):
         return jsonify({"ok": False, "error": "unauthorized"}), 401
     data = request.get_json(silent=True)
@@ -647,7 +656,7 @@ def update_invites():
 
 @app.post("/api/log")
 def api_log():
-    provided = request.headers.get("X-Falcons-Secret", "")
+    provided = request.headers.get("X-Paradox-Secret") or request.headers.get("X-Falcons-Secret") or ""
     if not API_SECRET_KEY or not hmac.compare_digest(provided.encode(), API_SECRET_KEY.encode()):
         return jsonify({"ok": False, "error": "unauthorized"}), 401
     data = request.get_json(silent=True)
@@ -683,7 +692,7 @@ def _bot_request(method, path, payload=None):
     bases = _bot_bases()
     if not bases:
         return False, 503, {"ok": False, "error": "BOT_API_URL not configured"}
-    headers = {"X-Falcons-Secret": BOT_API_SECRET}
+    headers = {"X-Paradox-Secret": BOT_API_SECRET, "X-Falcons-Secret": BOT_API_SECRET}
     last = None
     for base in bases:
         url = base + path

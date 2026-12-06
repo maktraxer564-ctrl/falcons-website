@@ -1,8 +1,8 @@
 <!doctype html>
 <html lang="ru">
 <head>
-<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>FALCONS — Панель управления</title>
-<link rel="manifest" href="/manifest.json"><link rel="icon" href="/icon-192.png"><link rel="apple-touch-icon" href="/icon-192.png"><meta name="theme-color" content="#070811"><meta name="mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-status-bar-style" content="black-translucent"><meta name="apple-mobile-web-app-title" content="FALCONS">
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>PARADOX — Панель управления</title>
+<link rel="manifest" href="/manifest.json"><link rel="icon" href="/icon-192.png"><link rel="apple-touch-icon" href="/icon-192.png"><meta name="theme-color" content="#070811"><meta name="mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-status-bar-style" content="black-translucent"><meta name="apple-mobile-web-app-title" content="PARADOX">
 <style>
 :root{--bg:#070811;--panel:#0c0d19;--line:#242239;--muted:#9294b3;--text:#eef0ff;--purple:#782cff;--purple2:#a35cff;--green:#21e6a0;--red:#ff4d6d}
 *{box-sizing:border-box}body{margin:0;background:radial-gradient(ellipse at 65% 0%,#20103b 0,transparent 35%),var(--bg);color:var(--text);font:14px/1.4 Inter,Segoe UI,Arial,sans-serif}
@@ -90,7 +90,7 @@ body{background:radial-gradient(ellipse at 70% -10%,#17332b 0,transparent 34%),v
 
 <div class="loginwrap" id="loginScreen" hidden>
   <div class="card logincard">
-    <div class="brand" style="justify-content:center;padding:0 0 18px"><div class="bird">➤</div><div><b>FALCONS</b><small>ПАНЕЛЬ УПРАВЛЕНИЯ</small></div></div>
+    <div class="brand" style="justify-content:center;padding:0 0 18px"><div class="bird">➤</div><div><b>PARADOX</b><small>ПАНЕЛЬ УПРАВЛЕНИЯ</small></div></div>
     <p id="loginMsg">Войдите через Discord, чтобы открыть панель.</p>
     <a class="loginbtn" href="/auth/discord">Войти через Discord</a>
     <p style="margin-top:16px;font-size:12px"><a href="/" style="color:#92a39e;text-decoration:none">← На главную</a></p>
@@ -99,7 +99,7 @@ body{background:radial-gradient(ellipse at 70% -10%,#17332b 0,transparent 34%),v
 
 <div class="app" id="app" hidden>
 <aside class="side">
-  <div class="brand"><div class="bird">➤</div><div><b>FALCONS</b><small>ПАНЕЛЬ УПРАВЛЕНИЯ</small></div></div>
+  <div class="brand"><div class="bird">➤</div><div><b>PARADOX</b><small>ПАНЕЛЬ УПРАВЛЕНИЯ</small></div></div>
   <nav class="nav" id="nav">
     <button class="active" data-page="home"><span class="ico">⌂</span>Главная</button>
     <button data-page="tickets"><span class="ico">▤</span>Тикеты</button>
@@ -116,7 +116,7 @@ body{background:radial-gradient(ellipse at 70% -10%,#17332b 0,transparent 34%),v
     <button data-page="qsettings"><span class="ico">⚙</span>Настройки анкет</button>
     <button data-page="roles"><span class="ico">♛</span>Роли и права</button>
   </nav>
-  <div class="sidefoot">🦅 <b style="color:#eee">Falcons Bot</b><br><br>Панель<br><span style="color:#a35cff">♥</span> Сделано для Falcons</div>
+  <div class="sidefoot">🦅 <b style="color:#eee">Paradox Bot</b><br><br>Панель<br><span style="color:#a35cff">♥</span> Сделано для Paradox</div>
 </aside>
 <main class="main">
 <header class="top">
@@ -128,7 +128,7 @@ body{background:radial-gradient(ellipse at 70% -10%,#17332b 0,transparent 34%),v
 </header>
 <div class="content">
 <section class="page active" id="home">
-  <div class="hero"><h1>Добро пожаловать,</h1><h1><span id="heroName">…</span></h1><p>Панель управления Discord-сервером FALCONS</p></div>
+  <div class="hero"><h1>Добро пожаловать,</h1><h1><span id="heroName">…</span></h1><p>Панель управления Discord-сервером PARADOX</p></div>
   <div class="stats">
     <div class="card"><div class="stat-icon">♟</div><div class="label">Участников</div><div class="num" id="s-total">—</div><div class="sub">данные бота</div></div>
     <div class="card"><div class="stat-icon">●</div><div class="label">Онлайн</div><div class="num" id="s-online">—</div><div class="sub">данные бота</div></div>
@@ -259,7 +259,7 @@ body{background:radial-gradient(ellipse at 70% -10%,#17332b 0,transparent 34%),v
     <div style="margin-top:12px"><div class="sub">Скрины / фото (до 10 файлов, каждый ≤ 8 МБ, всего ≤ 24 МБ)</div><input id="bc-files" type="file" multiple accept="image/*" style="width:100%"></div>
     <div class="sub" id="bc-files-note" style="margin-top:6px"></div>
     <div class="q-row"><button class="btn reject" id="bc-go">Отправить в Discord</button></div>
-    <div class="mutednote">Сообщение придёт от имени бота FLCN в выбранный канал. Текст и картинки публикуются как обычное сообщение.</div>
+    <div class="mutednote">Сообщение придёт от имени бота PRDX в выбранный канал. Текст и картинки публикуются как обычное сообщение.</div>
   </div>
 </section>
 

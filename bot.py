@@ -5,6 +5,7 @@ import json
 import re
 import asyncio
 import logging
+import shutil
 import sqlite3
 import time
 import datetime
@@ -23,10 +24,10 @@ ENV_PATH = Path(__file__).resolve().parent / ".env"
 load_dotenv(ENV_PATH, override=True)
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s: %(message)s")
-log = logging.getLogger("falcons")
+log = logging.getLogger("paradox")
 
 TOKEN = os.getenv("DISCORD_TOKEN", "").strip()
-BOT_ACTIVITY = os.getenv("BOT_ACTIVITY", "FALCONS. monitoring").strip() or "FALCONS. monitoring"
+BOT_ACTIVITY = os.getenv("BOT_ACTIVITY", "PARADOX.").strip() or "PARADOX."
 GUILD_ID = int(os.getenv("GUILD_ID", "0") or 0)
 CLAN_ROLE_ID = int(os.getenv("CLAN_ROLE_ID", "0") or 0)
 OWNER_ID = int(os.getenv("OWNER_ID", "0") or 0)
@@ -39,7 +40,9 @@ _log_env = os.getenv("STAFF_LOG_CHANNEL_ID", "").strip()
 STAFF_LOG_CHANNEL_ID = int(_log_env) if _log_env.isdigit() else 0
 VOICE_CATEGORY_NAME = os.getenv("VOICE_CATEGORY_NAME", "").strip()
 CATEGORY_NAME = os.getenv("STATS_CATEGORY_NAME", "▪・ꜱᴇʀᴠᴇʀ ꜱᴛᴀᴛꜱ").strip()
-TICKET_CATEGORY_NAME = os.getenv("TICKET_CATEGORY_NAME", "FLCN TICKETS").strip()
+TICKET_CATEGORY_NAME = os.getenv("TICKET_CATEGORY_NAME", "PRDX TICKETS").strip()
+LEGACY_TICKET_CATEGORY_NAME = "FLCN TICKETS"
+TICKET_TOPIC_TAGS = ("PRDX_TICKET", "FLCN_TICKET")
 UPDATE_SECONDS = max(60, int(os.getenv("UPDATE_SECONDS", "60") or 60))
 VOICE_UPDATE_SECONDS = max(60, int(os.getenv("VOICE_UPDATE_SECONDS", "420") or 420))
 CHUNK_TIMEOUT_SECONDS = max(5, int(os.getenv("CHUNK_TIMEOUT_SECONDS", "90") or 90))
@@ -47,6 +50,17 @@ _stats_env = os.getenv("STATS_GUILD_IDS", "").strip()
 STATS_GUILD_IDS = {int(x) for x in _stats_env.split(",") if x.strip().isdigit()}
 WEBSITE_URL = os.getenv("WEBSITE_URL", "https://falcons-panel.onrender.com").strip().rstrip("/")
 API_SECRET_KEY = os.getenv("API_SECRET_KEY", "").strip()
+API_SECRET_HEADER = "X-Paradox-Secret"
+LEGACY_API_SECRET_HEADER = "X-Falcons-Secret"
+
+def api_auth_headers():
+    """Send the new header and the legacy one so updated/old services interoperate."""
+    return {API_SECRET_HEADER: API_SECRET_KEY, LEGACY_API_SECRET_HEADER: API_SECRET_KEY}
+
+def api_secret_matches(request):
+    provided = (request.headers.get(API_SECRET_HEADER)
+                or request.headers.get(LEGACY_API_SECRET_HEADER) or "")
+    return provided == API_SECRET_KEY
 BOT_HTTP_PORT = int(os.getenv("BOT_HTTP_PORT", os.getenv("SERVER_PORT", "8080")) or 8080)
 BOT_HTTP_HOST = os.getenv("BOT_HTTP_HOST", "0.0.0.0").strip()
 NEWCOMER_ROLE_ID = int(os.getenv("NEWCOMER_ROLE_ID", "0") or 0)
@@ -74,10 +88,10 @@ WARN_TIMEOUT_COUNT = int(os.getenv("WARN_TIMEOUT_COUNT", "3") or 3)
 WARN_TIMEOUT_MINUTES = int(os.getenv("WARN_TIMEOUT_MINUTES", "60") or 60)
 WARN_KICK_COUNT = int(os.getenv("WARN_KICK_COUNT", "5") or 5)
 WELCOME_CHANNEL_ID = int(os.getenv("WELCOME_CHANNEL_ID", "0") or 0)
-WELCOME_TEXT = os.getenv("WELCOME_TEXT", "Добро пожаловать на сервер FALCONS, {mention}!").strip()
+WELCOME_TEXT = os.getenv("WELCOME_TEXT", "Добро пожаловать на сервер PARADOX, {mention}!").strip()
 GOODBYE_CHANNEL_ID = int(os.getenv("GOODBYE_CHANNEL_ID", "0") or 0)
 GOODBYE_ENABLED = os.getenv("GOODBYE_ENABLED", "1").strip().lower() not in ("0", "false", "no", "off")
-GOODBYE_TEXT = os.getenv("GOODBYE_TEXT", "{name} покинул сервер FALCONS.").strip()
+GOODBYE_TEXT = os.getenv("GOODBYE_TEXT", "{name} покинул сервер PARADOX.").strip()
 SELF_ROLES = os.getenv("SELF_ROLES", "").strip()
 AUTO_ANNOUNCE = os.getenv("AUTO_ANNOUNCE", "").strip()
 
@@ -85,7 +99,14 @@ SPAM_WINDOW_SECONDS = 3.0
 SPAM_MESSAGE_LIMIT = 5
 SPAM_TIMEOUT_MINUTES = 10
 
-DB_PATH = str(Path(__file__).resolve().parent / "falcons.db")
+DB_PATH = str(Path(__file__).resolve().parent / "paradox.db")
+LEGACY_DB_PATH = str(Path(__file__).resolve().parent / "falcons.db")
+if not Path(DB_PATH).exists() and Path(LEGACY_DB_PATH).exists():
+    try:
+        shutil.copy2(LEGACY_DB_PATH, DB_PATH)
+        log.info("DB migration: falcons.db -> paradox.db (copy, original kept)")
+    except Exception:
+        log.exception("DB migration failed: falcons.db -> paradox.db")
 
 if "TICKET_STAFF_ROLE_ID" not in os.environ:
     log.warning("TICKET_STAFF_ROLE_ID не в .env, используется fallback %s", LEGACY_TICKET_STAFF_ROLE_ID)
@@ -469,7 +490,7 @@ def get_joins_last_7_days(guild_id):
     return result
 
 init_db()
-class FalconsBot(commands.Bot):
+class ParadoxBot(commands.Bot):
     def __init__(self):
         intents = discord.Intents.default()
         intents.guilds = True
@@ -524,15 +545,22 @@ class FalconsBot(commands.Bot):
         self.add_view(TicketActionsView())
         self.add_view(CloseTicketView())
         self.add_view(TicketPanelView())
+        # Legacy flcn:* components on already-sent messages must keep working.
+        self.add_view(with_legacy_custom_ids(TicketActionsView(), {
+            "prdx:claim": "flcn:claim", "prdx:accept": "flcn:accept",
+            "prdx:call": "flcn:call", "prdx:reject": "flcn:reject"}))
+        self.add_view(with_legacy_custom_ids(CloseTicketView(), {"prdx:close_ticket": "flcn:close_ticket"}))
+        self.add_view(with_legacy_custom_ids(TicketPanelView(), {"prdx:category_select": "flcn:category_select"}))
         with _db() as conn:
             wipe_ids = [row[0] for row in conn.execute("SELECT id FROM wipe_events WHERE message_id IS NOT NULL")]
         for wipe_id in wipe_ids:
             self.add_view(WipeResponseView(wipe_id))
+            self.add_view(WipeResponseView(wipe_id, prefix="flcn"))
         if wipe_ids:
             self.loop.create_task(refresh_wipe_messages())
         self.loop.create_task(start_bot_http())
 
-bot = FalconsBot()
+bot = ParadoxBot()
 
 def has_staff_perms(member):
     if member is None:
@@ -595,7 +623,7 @@ async def get_category(guild):
     category = next((c for c in guild.categories if c.name.casefold() == wanted), None)
     if category:
         return category
-    return await guild.create_category(CATEGORY_NAME, reason="FLCN stats")
+    return await guild.create_category(CATEGORY_NAME, reason="PRDX stats")
 
 async def update_counter(guild, category, key, count):
     prefix = NAMES[key]
@@ -605,11 +633,11 @@ async def update_counter(guild, category, key, count):
     target = f"{prefix} : {count}"
     if channel is None:
         overwrites = {guild.default_role: discord.PermissionOverwrite(connect=False, view_channel=True)}
-        await guild.create_voice_channel(target, category=category, overwrites=overwrites, reason="FLCN stats")
+        await guild.create_voice_channel(target, category=category, overwrites=overwrites, reason="PRDX stats")
     elif channel.name != target:
-        await channel.edit(name=target, reason="FLCN stats refresh")
+        await channel.edit(name=target, reason="PRDX stats refresh")
     if channel and channel.category_id != category.id:
-        await channel.edit(category=category, reason="Organize FLCN stats")
+        await channel.edit(category=category, reason="Organize PRDX stats")
 
 refresh_lock = asyncio.Lock()
 _last_voice_update = {}
@@ -625,7 +653,7 @@ async def push_stats(guild, total, online, clan):
             async with s.post(f"{WEBSITE_URL}/api/update-stats",
                               json={"guild_id": str(guild.id), "total": total, "online": online, "clan": clan,
                                     "joins_7d": joins_7d},
-                              headers={"X-Falcons-Secret": API_SECRET_KEY}) as r:
+                              headers=api_auth_headers()) as r:
                 if r.status != 200:
                     log.error("update-stats HTTP %s", r.status)
     except Exception:
@@ -653,7 +681,7 @@ async def push_staff(guild):
         async with aiohttp.ClientSession(timeout=timeout) as s:
             async with s.post(f"{WEBSITE_URL}/api/update-staff",
                               json={"guild_id": str(guild.id), "staff_ids": ids, "entries": entries, "complete": True},
-                              headers={"X-Falcons-Secret": API_SECRET_KEY}) as r:
+                              headers=api_auth_headers()) as r:
                 if r.status != 200:
                     log.error("update-staff HTTP %s", r.status)
     except Exception:
@@ -686,7 +714,7 @@ async def push_tickets(guild):
         async with aiohttp.ClientSession(timeout=timeout) as s:
             async with s.post(f"{WEBSITE_URL}/api/update-tickets",
                               json={"guild_id": str(guild.id), "tickets": items, "complete": True},
-                              headers={"X-Falcons-Secret": API_SECRET_KEY}) as r:
+                              headers=api_auth_headers()) as r:
                 if r.status != 200:
                     log.error("update-tickets HTTP %s", r.status)
                 else:
@@ -865,7 +893,7 @@ async def backup_db_loop():
         if not data or len(data) > 20 * 1024 * 1024:
             log.warning("backup_db: подозрительный размер дампа (%s б), пропускаю", len(data))
             return
-        name = "falcons-backup-" + time.strftime("%Y%m%d-%H%M") + ".db"
+        name = "paradox-backup-" + time.strftime("%Y%m%d-%H%M") + ".db"
         await channel.send(
             content=f"Автосейв базы ({len(data) // 1024} КБ)",
             file=discord.File(io.BytesIO(data), filename=name),
@@ -877,7 +905,8 @@ async def backup_db_loop():
             async for m in channel.history(limit=200):
                 if m.author != bot.user:
                     continue
-                if any(a.filename.startswith("falcons-backup-") and a.filename.endswith(".db") for a in m.attachments):
+                if any((a.filename.startswith("paradox-backup-") or a.filename.startswith("falcons-backup-"))
+                       and a.filename.endswith(".db") for a in m.attachments):
                     old.append(m)
             for m in old[keep:]:
                 try:
@@ -946,7 +975,7 @@ async def _run_clan_role_sync():
             if await remove_public_clan_role(member.id, "Нет в приватке"):
                 removed += 1
                 await asyncio.sleep(1)
-        elif _is_flcn_nick(member.nick):
+        elif _is_prdx_nick(member.nick):
             if await restore_public_nick(member, "Нет в приватке"):
                 restored += 1
                 await asyncio.sleep(1)
@@ -995,7 +1024,7 @@ PLAYERS_EXCLUDED_ROLE_IDS = {
     1560405533360525395,
     1560447006864969782,
 }
-PLAYERS_EXCLUDED_ROLE_NAMES = {"MAIN", "OPTIMIZATION", "WARN 1", "WARN 2", "WARN 3", "BOT", "FLCN"}
+PLAYERS_EXCLUDED_ROLE_NAMES = {"MAIN", "OPTIMIZATION", "WARN 1", "WARN 2", "WARN 3", "BOT", "PRDX", "FLCN"}
 PLAYERS_ROSTER_HIDDEN_USER_IDS = {730839064026021889, 1517120484351938611, 1523799887282438398}
 PLAYERS_ROSTER_EXTRA_ROLE_IDS = {
     773243438673952839: {1560405533381361736},
@@ -1055,7 +1084,7 @@ def build_players_roster_embed(lines, guild=None, player_count=None):
     description = "\n".join(lines) if lines else "Пока нет игроков с ролями."
     if len(description) > 4000:
         description = description[:3990].rsplit("\n", 1)[0] + "\n…"
-    embed = discord.Embed(title="👥 Players FLCN", description=description,
+    embed = discord.Embed(title="👥 Players PRDX", description=description,
                           color=discord.Color.from_rgb(88, 101, 242))
     count = len(lines) if player_count is None else player_count
     embed.set_footer(text=f"Игроков: {count} • Обновлено: {now}")
@@ -1265,7 +1294,7 @@ async def on_member_update(before, after):
         role = guild.get_role(TEAM_MAIN_ROLE_ID)
         if role is not None and role in after.roles and role not in before.roles:
             try:
-                await sync_team_member_to_public(after, "FLCN MAIN role")
+                await sync_team_member_to_public(after, "PRDX MAIN role")
             except Exception:
                 log.exception("Не удалось синхронизировать приватка -> паблик")
         try:
@@ -1275,7 +1304,7 @@ async def on_member_update(before, after):
     elif guild.id == GUILD_ID:
         role = guild.get_role(CLAN_ROLE_ID) if CLAN_ROLE_ID else None
         if role is not None and role in after.roles and role not in before.roles:
-            await apply_clan_nick(after, False, "FLCN clan role")
+            await apply_clan_nick(after, False, "PRDX clan role")
             await sync_linked_nick(after.id, GUILD_ID)
 
 
@@ -1286,6 +1315,8 @@ def safe_channel_name(name):
 
 async def get_ticket_category(guild):
     cat = discord.utils.get(guild.categories, name=TICKET_CATEGORY_NAME)
+    if cat is None:
+        cat = discord.utils.get(guild.categories, name=LEGACY_TICKET_CATEGORY_NAME)
     staff_role = get_staff_role(guild)
     bot_member = guild.me
     required = {guild.default_role: discord.PermissionOverwrite(view_channel=False)}
@@ -1298,7 +1329,7 @@ async def get_ticket_category(guild):
             view_channel=True, send_messages=True, read_message_history=True,
             attach_files=True, embed_links=True, manage_channels=True, manage_messages=True)
     if cat is None:
-        return await guild.create_category(TICKET_CATEGORY_NAME, overwrites=required, reason="FLCN tickets")
+        return await guild.create_category(TICKET_CATEGORY_NAME, overwrites=required, reason="PRDX tickets")
     current = dict(cat.overwrites)
     changed = False
     for target, overwrite in required.items():
@@ -1391,8 +1422,8 @@ async def create_ticket(interaction, category_key, answers):
     channel_name = f"{ticket_number:03d}・{safe_channel_name(interaction.user.name)}"
     channel = await guild.create_text_channel(
         channel_name, category=category, overwrites=overwrites,
-        topic=f"FLCN_TICKET|type={category_key}|number={ticket_number}|owner={interaction.user.id}",
-        reason=f"FLCN ticket #{ticket_number}")
+        topic=f"PRDX_TICKET|type={category_key}|number={ticket_number}|owner={interaction.user.id}",
+        reason=f"PRDX ticket #{ticket_number}")
     record_ticket_open(guild.id, ticket_number, category_key, interaction.user, channel.id)
 
     embed = discord.Embed(title=f"Тикет №{ticket_number} — {CATEGORY_LABELS.get(category_key, 'Обращение')}",
@@ -1786,7 +1817,7 @@ def build_team_nick(steam_nick, real_name):
     if not steam:
         return ""
     real = clean_nick_part(real_name)
-    nick = f"FLCN. | {steam}"
+    nick = f"PRDX. | {steam}"
     if real:
         nick += f" | {real}"
     return nick[:32]
@@ -1801,8 +1832,8 @@ def update_steam_nick(current_nick, old_steam, new_steam):
     new = clean_nick_part(new_steam)
     if not new:
         return ""
-    prefix = "FLCN. | "
-    if not current or not _is_flcn_nick(current):
+    prefix = "PRDX. | "
+    if not current or not _is_prdx_nick(current):
         return f"{prefix}{new}"[:32]
     if not current.startswith(prefix):
         return ""
@@ -1929,19 +1960,19 @@ async def sync_linked_nick(user_id, source_guild_id):
         role = guild.get_role(TEAM_MAIN_ROLE_ID) if guild else None
         member = guild.get_member(user_id) if guild else None
         if member is not None and role is not None and role in member.roles:
-            await apply_clan_nick(member, True, "FLCN MAIN role")
+            await apply_clan_nick(member, True, "PRDX MAIN role")
     elif source_guild_id == TEAM_GUILD_ID:
         guild = bot.get_guild(GUILD_ID)
         role = guild.get_role(CLAN_ROLE_ID) if guild and CLAN_ROLE_ID else None
         member = guild.get_member(user_id) if guild else None
         if member is not None and role is not None and role in member.roles:
-            await apply_clan_nick(member, False, "FLCN clan role")
+            await apply_clan_nick(member, False, "PRDX clan role")
 
 def parse_team_nick(nick):
     if not nick:
         return None, None
     parts = [p.strip() for p in str(nick).split("|")]
-    if len(parts) < 2 or not parts[0].casefold().startswith("flcn"):
+    if len(parts) < 2 or not parts[0].casefold().startswith(("prdx", "flcn")):
         return None, None
     steam = clean_nick_part(parts[1])
     real = clean_nick_part(" | ".join(parts[2:]))
@@ -2016,12 +2047,13 @@ async def sync_team_member_to_public(member, reason):
             log.exception("Не удалось сменить ник %s в паблике", pub_member.id)
     return changed
 
-def _is_flcn_nick(nick):
-    return bool(nick) and nick.strip().casefold().startswith("flcn")
+def _is_prdx_nick(nick):
+    # Accept legacy "FLCN" nicks so existing members keep being recognised.
+    return bool(nick) and nick.strip().casefold().startswith(("prdx", "flcn"))
 
 async def restore_public_nick(member, reason):
     nick = member.nick
-    if not _is_flcn_nick(nick):
+    if not _is_prdx_nick(nick):
         return False
     try:
         await member.edit(nick=None, reason=f"Восстановление ника: {reason}")
@@ -2089,7 +2121,7 @@ async def apply_accept_nick(guild, channel, member, actor, ticket):
         save_member_profile(member.id, steam, real_name, steam_id)
         nick = update_steam_nick(member.nick, old_steam, steam)
         if nick and (member.nick or "") != nick:
-            await member.edit(nick=nick, reason=f"FLCN ticket #{ticket['number']}")
+            await member.edit(nick=nick, reason=f"PRDX ticket #{ticket['number']}")
             save_nick_steam(guild.id, member.id, steam)
             log_action(guild.id, "ticket_nick", actor=actor, target=member, details=nick)
         line = f" Ник: `{nick or clean_nick_part(member.nick)}`."
@@ -2099,7 +2131,7 @@ async def apply_accept_nick(guild, channel, member, actor, ticket):
             team_nick = update_steam_nick(team_member.nick, team_old, steam)
             if team_nick and (team_member.nick or "") != team_nick:
                 try:
-                    await team_member.edit(nick=team_nick, reason=f"FLCN ticket #{ticket['number']}")
+                    await team_member.edit(nick=team_nick, reason=f"PRDX ticket #{ticket['number']}")
                     save_nick_steam(team_guild.id, team_member.id, steam)
                     log_action(team_guild.id, "nick_set", actor=actor, target=team_member, details=team_nick)
                     line += f" В приватке: `{team_nick}`."
@@ -2134,7 +2166,7 @@ async def start_clan_application(interaction):
                 self.inputs.append((question, field))
                 self.add_item(discord.ui.Label(text=question[:45], component=field))
             self.roles = discord.ui.CheckboxGroup(
-                custom_id="flcn:clan_roles",
+                custom_id="prdx:clan_roles",
                 required=True, min_values=1, max_values=len(CLAN_APPLY_ROLES),
                 options=[discord.CheckboxGroupOption(label=role, value=role) for role in CLAN_APPLY_ROLES])
             self.add_item(discord.ui.Label(text="Какую роль хочешь в клане?",
@@ -2184,11 +2216,19 @@ async def start_application(interaction, category_key):
         await inter.response.send_modal(BatchModal())
     await show_batch(interaction, 0)
 
+def with_legacy_custom_ids(view, mapping):
+    """Rewrite prdx:* custom_ids on a fresh View instance to legacy flcn:* ids."""
+    for item in view.children:
+        cid = getattr(item, "custom_id", None)
+        if cid in mapping:
+            item.custom_id = mapping[cid]
+    return view
+
 class CloseTicketView(discord.ui.View):
     def __init__(self):
         super().__init__(timeout=None)
 
-    @discord.ui.button(label="Закрыть тикет", style=discord.ButtonStyle.danger, custom_id="flcn:close_ticket")
+    @discord.ui.button(label="Закрыть тикет", style=discord.ButtonStyle.danger, custom_id="prdx:close_ticket")
     async def close_ticket(self, interaction, button):
         if not is_staff_interaction(interaction):
             return await interaction.response.send_message("Закрывать тикеты может только Ticket Staff или администратор.", ephemeral=True)
@@ -2219,7 +2259,7 @@ class TicketActionsView(discord.ui.View):
     def __init__(self):
         super().__init__(timeout=None)
 
-    @discord.ui.button(label="Взять", style=discord.ButtonStyle.secondary, custom_id="flcn:claim")
+    @discord.ui.button(label="Взять", style=discord.ButtonStyle.secondary, custom_id="prdx:claim")
     async def claim(self, interaction, button):
         if not is_staff_interaction(interaction):
             return await interaction.response.send_message("Недостаточно прав.", ephemeral=True)
@@ -2230,7 +2270,7 @@ class TicketActionsView(discord.ui.View):
         log_action(interaction.guild.id, "ticket_claim", actor=interaction.user, details=f"#{t['number']}")
         await interaction.response.send_message(f"✅ {interaction.user.mention} взял тикет #{t['number']} в работу.")
 
-    @discord.ui.button(label="Принять", style=discord.ButtonStyle.success, custom_id="flcn:accept")
+    @discord.ui.button(label="Принять", style=discord.ButtonStyle.success, custom_id="prdx:accept")
     async def accept(self, interaction, button):
         if not is_staff_interaction(interaction):
             return await interaction.response.send_message("Недостаточно прав.", ephemeral=True)
@@ -2250,7 +2290,7 @@ class TicketActionsView(discord.ui.View):
             return await interaction.response.send_message("Канал тикета уже удалён.", ephemeral=True)
         await interaction.response.defer(ephemeral=True, thinking=True)
         try:
-            await member.add_roles(clan_role, reason=f"FLCN ticket #{t['number']}")
+            await member.add_roles(clan_role, reason=f"PRDX ticket #{t['number']}")
         except discord.Forbidden:
             return await interaction.followup.send("Не удалось выдать роль клана (нет прав у бота).", ephemeral=True)
         nick_line = await apply_accept_nick(interaction.guild, channel, member, interaction.user, t)
@@ -2279,7 +2319,7 @@ class TicketActionsView(discord.ui.View):
                 "«Управлять каналами» у бота.", ephemeral=True)
         asyncio.create_task(push_tickets(interaction.guild))
 
-    @discord.ui.button(label="Вызвать на обзвон", style=discord.ButtonStyle.primary, custom_id="flcn:call")
+    @discord.ui.button(label="Вызвать на обзвон", style=discord.ButtonStyle.primary, custom_id="prdx:call")
     async def call(self, interaction, button):
         if not is_staff_interaction(interaction):
             return await interaction.response.send_message("Недостаточно прав.", ephemeral=True)
@@ -2301,7 +2341,7 @@ class TicketActionsView(discord.ui.View):
             view=VoiceSelectView(channels, int(t["owner_id"]), t["number"], interaction.channel.id),
             ephemeral=True)
 
-    @discord.ui.button(label="Отклонить", style=discord.ButtonStyle.danger, custom_id="flcn:reject")
+    @discord.ui.button(label="Отклонить", style=discord.ButtonStyle.danger, custom_id="prdx:reject")
     async def reject(self, interaction, button):
         if not is_staff_interaction(interaction):
             return await interaction.response.send_message("Недостаточно прав.", ephemeral=True)
@@ -2336,7 +2376,7 @@ class VoiceSelectView(discord.ui.View):
         invite_url = None
         try:
             invite = await voice.create_invite(max_age=1800, max_uses=1,
-                reason=f"FLCN обзвон тикет #{self.ticket_number}", unique=True)
+                reason=f"PRDX обзвон тикет #{self.ticket_number}", unique=True)
             invite_url = invite.url
         except Exception:
             log.exception("Ошибка создания инвайта")
@@ -2384,7 +2424,7 @@ class RejectModal(discord.ui.Modal, title="Причина отказа"):
             log.exception("Не удалось отправить сообщение об отказе в канал тикета")
         if member:
             try:
-                await member.send(f"Твоя заявка в FALCONS (тикет №{self.ticket_number}) отклонена.\n**Причина:** {reason}")
+                await member.send(f"Твоя заявка в PARADOX (тикет №{self.ticket_number}) отклонена.\n**Причина:** {reason}")
             except discord.Forbidden:
                 pass
             except Exception:
@@ -2427,7 +2467,7 @@ class TicketCategorySelect(discord.ui.Select):
             discord.SelectOption(label="Другое обращение", value="other", description="Другие вопросы", emoji="🔧"),
         ]
         super().__init__(placeholder="Выбери категорию обращения…", min_values=1, max_values=1,
-                         options=options, custom_id="flcn:category_select")
+                         options=options, custom_id="prdx:category_select")
 
     async def callback(self, interaction):
         await start_application(interaction, self.values[0])
@@ -2441,7 +2481,7 @@ def build_recruitment_view():
     """Recruitment post as Components V2: banner + mock-style sections as real text."""
     container = discord.ui.Container(accent_colour=discord.Colour.from_rgb(18, 18, 18))
     container.add_item(discord.ui.MediaGallery(
-        discord.MediaGalleryItem(media="attachment://falcons_recruitment_banner.jpg")))
+        discord.MediaGalleryItem(media="attachment://paradox_recruitment_banner.jpg")))
     container.add_item(discord.ui.TextDisplay(
         "## ◆ MAIN\n"
         "\u200b\n"
@@ -2472,15 +2512,18 @@ def build_recruitment_view():
         "\u200b\n"
         "\u200b"))
     container.add_item(discord.ui.TextDisplay(
-        "-# FALCONS — PLAY TOGETHER. WIN TOGETHER."))
+        "-# PARADOX — PLAY TOGETHER. WIN TOGETHER."))
     view = discord.ui.LayoutView()
     view.add_item(container)
     return view
 
 def recruitment_post_matches(message):
     """Match the recruitment post both in legacy embeds and Components V2 form."""
-    if any(embed.title == "FALCONS RECRUITMENT" for embed in message.embeds):
+    if any(embed.title in ("PARADOX RECRUITMENT", "FALCONS RECRUITMENT") for embed in message.embeds):
         return True
+
+    legacy_markers = ("falcons_ticket", "falcons_recruitment_banner", "falcons.png",
+                      "FALCONS RECRUITMENT", "FALCONS — RECRUITMENT")
 
     def texts_of(comp):
         texts = []
@@ -2502,9 +2545,10 @@ def recruitment_post_matches(message):
     def walk(components):
         for comp in components or []:
             joined = "\n".join(texts_of(comp))
-            if ("falcons_ticket" in joined
-                    or "falcons_recruitment_banner" in joined
-                    or "FALCONS RECRUITMENT" in joined):
+            if ("paradox_ticket" in joined
+                    or "paradox_recruitment_banner" in joined
+                    or "PARADOX RECRUITMENT" in joined
+                    or any(marker in joined for marker in legacy_markers)):
                 return True
             if walk(getattr(comp, "children", None)):
                 return True
@@ -2515,7 +2559,7 @@ def recruitment_post_matches(message):
     return walk(message.components)
 
 async def find_recruitment_message(channel):
-    """Limit updates to the existing FALCONS RECRUITMENT post."""
+    """Limit updates to the existing PARADOX RECRUITMENT post."""
     try:
         async for message in channel.history(limit=100):
             if bot.user and message.author.id != bot.user.id:
@@ -2538,7 +2582,7 @@ async def refresh_existing_recruitment_message():
     guild = bot.get_guild(GUILD_ID)
     if guild is None:
         return
-    file_banner = discord.File("assets/falcons_recruitment_banner.jpg", filename="falcons_recruitment_banner.jpg")
+    file_banner = discord.File("assets/paradox_recruitment_banner.jpg", filename="paradox_recruitment_banner.jpg")
     posts = []
     for channel in guild.text_channels:
         try:
@@ -2579,8 +2623,8 @@ async def refresh_existing_recruitment_message():
 def build_ticket_panel_view():
     view = discord.ui.LayoutView()
     container = discord.ui.Container(accent_colour=discord.Color.blurple())
-    container.add_item(discord.ui.MediaGallery(discord.MediaGalleryItem(media="attachment://falcons.png")))
-    container.add_item(discord.ui.TextDisplay("## FALCONS — RECRUITMENT"))
+    container.add_item(discord.ui.MediaGallery(discord.MediaGalleryItem(media="attachment://paradox.png")))
+    container.add_item(discord.ui.TextDisplay("## PARADOX — RECRUITMENT"))
     container.add_item(discord.ui.Separator())
     container.add_item(discord.ui.TextDisplay(
         "✓ **15+ лет**\n\n"
@@ -2635,7 +2679,7 @@ class SelfRolesView(discord.ui.View):
         super().__init__(timeout=None)
         for role_id, label in roles[:25]:
             self.add_item(discord.ui.Button(label=label[:80],
-                custom_id=f"flcn:selfrole:{role_id}",
+                custom_id=f"prdx:selfrole:{role_id}",
                 style=discord.ButtonStyle.secondary))
 
 async def promote_newcomer(member, chosen):
@@ -2651,9 +2695,9 @@ async def promote_newcomer(member, chosen):
     if newcomer is None or main_role is None or newcomer not in member.roles:
         return None
     try:
-        await member.remove_roles(newcomer, reason="FLCN self-roles")
+        await member.remove_roles(newcomer, reason="PRDX self-roles")
         if main_role not in member.roles:
-            await member.add_roles(main_role, reason="FLCN self-roles")
+            await member.add_roles(main_role, reason="PRDX self-roles")
     except (discord.Forbidden, discord.HTTPException):
         log.exception("self-roles: не удалось перевести новичка в main")
         return None
@@ -2678,14 +2722,14 @@ async def handle_self_role_button(interaction, custom_id):
     held = {rid for rid, r in panel if r in member.roles}
     try:
         if role in member.roles:
-            await member.remove_roles(role, reason="FLCN self-roles")
+            await member.remove_roles(role, reason="PRDX self-roles")
             held.discard(role_id)
             text = f"Роль {role.mention} снята."
         else:
-            await member.add_roles(role, reason="FLCN self-roles")
+            await member.add_roles(role, reason="PRDX self-roles")
             others = [r for rid, r in panel if rid != role_id and r in member.roles]
             if others:
-                await member.remove_roles(*others, reason="FLCN self-roles: только одна роль")
+                await member.remove_roles(*others, reason="PRDX self-roles: только одна роль")
             held = {role_id}
             text = f"Роль {role.mention} выдана."
     except (discord.Forbidden, discord.HTTPException):
@@ -2700,9 +2744,9 @@ async def on_interaction(interaction):
         return
     data = interaction.data or {}
     custom_id = str(data.get("custom_id") or "")
-    if custom_id.startswith("flcn:selfrole:"):
+    if custom_id.startswith(("prdx:selfrole:", "flcn:selfrole:")):
         return await handle_self_role_button(interaction, custom_id)
-    if custom_id != "flcn:selfroles":
+    if custom_id not in ("prdx:selfroles", "flcn:selfroles"):
         return
     if interaction.guild is None or not isinstance(interaction.user, discord.Member):
         return await interaction.response.send_message("Только на сервере.", ephemeral=True)
@@ -2718,10 +2762,10 @@ async def on_interaction(interaction):
             continue
         try:
             if role_id in chosen and role not in member.roles:
-                await member.add_roles(role, reason="FLCN self-roles")
+                await member.add_roles(role, reason="PRDX self-roles")
                 added.append(role.name)
             elif role_id not in chosen and role in member.roles:
-                await member.remove_roles(role, reason="FLCN self-roles")
+                await member.remove_roles(role, reason="PRDX self-roles")
                 removed.append(role.name)
         except (discord.Forbidden, discord.HTTPException):
             log.exception("self-roles: не удалось изменить роль %s", role_id)
@@ -2852,17 +2896,17 @@ def wipe_reasons_embed(event_id):
     return embed
 
 class WipeResponseView(discord.ui.View):
-    def __init__(self, event_id):
+    def __init__(self, event_id, prefix="prdx"):
         super().__init__(timeout=None)
         self.event_id = event_id
         for label, status, style in (("✅ Принял", "accepted", discord.ButtonStyle.success),
                                      ("❌ Не смогу", "declined", discord.ButtonStyle.danger),
                                      ("🕒 Опоздаю", "late", discord.ButtonStyle.primary)):
-            button = discord.ui.Button(label=label, style=style, custom_id=f"flcn:wipe:{event_id}:{status}")
+            button = discord.ui.Button(label=label, style=style, custom_id=f"{prefix}:wipe:{event_id}:{status}")
             button.callback = self._callback(status)
             self.add_item(button)
         reasons = discord.ui.Button(label="📋 Причины", style=discord.ButtonStyle.secondary,
-                                    custom_id=f"flcn:wipe:{event_id}:reasons")
+                                    custom_id=f"{prefix}:wipe:{event_id}:reasons")
         reasons.callback = self._reasons_callback
         self.add_item(reasons)
 
@@ -3124,7 +3168,7 @@ async def wipe_command(interaction: discord.Interaction, title: str, description
     await interaction.followup.send(f"Объявление о вайпе опубликовано в {channel.mention}.", ephemeral=True)
 
 @bot.tree.command(name="falcons_stats", description="Обновить счётчики сервера")
-async def falcons_stats(interaction):
+async def paradox_stats(interaction):
     if interaction.guild is None:
         return await interaction.response.send_message("Только на сервере.", ephemeral=True)
     if not interaction.user.guild_permissions.manage_guild:
@@ -3152,7 +3196,7 @@ async def clan_sync_cmd(interaction):
         f"Возвращено ников: {result['restored']}. Синхронизировано приватка->паблик: {result['synced']}.",
         ephemeral=True)
 
-@bot.tree.command(name="players_update", description="Обновить список игроков и ролей в канале Players FLCN")
+@bot.tree.command(name="players_update", description="Обновить список игроков и ролей в канале Players PRDX")
 async def players_update_cmd(interaction):
     if interaction.guild is None:
         return await interaction.response.send_message("Только на сервере.", ephemeral=True)
@@ -3259,7 +3303,7 @@ async def player_lookup(interaction, identifier: str):
             if role_names:
                 lines.append("Роли: " + ", ".join(role_names[:6]))
         if lines:
-            embed.add_field(name="FLCN", value="\n".join(lines)[:1000], inline=False)
+            embed.add_field(name="PRDX", value="\n".join(lines)[:1000], inline=False)
     past = steam_past_names(steam_id, persona)
     if past:
         past_value = "\n".join(
@@ -3269,7 +3313,7 @@ async def player_lookup(interaction, identifier: str):
         past_value = "Пока пусто — история копится с этого запроса."
     embed.add_field(name="Past Names", value=past_value[:1000], inline=False)
     embed.set_footer(
-        text="FALCONS • часы по Steam, не серверные" if rust_game else "FALCONS • Steam",
+        text="PARADOX • часы по Steam, не серверные" if rust_game else "PARADOX • Steam",
         icon_url=avatar or None)
     await interaction.followup.send(embed=embed, allowed_mentions=discord.AllowedMentions.none())
 
@@ -3321,17 +3365,17 @@ async def setup_server(interaction,
         lines.append(f"Обновлено: {', '.join(saved)}")
     await interaction.response.send_message("\n".join(lines), ephemeral=True)
 
-@bot.tree.command(name="setup_tickets", description="Создать панель заявок FLCN")
+@bot.tree.command(name="setup_tickets", description="Создать панель заявок PRDX")
 async def setup_tickets(interaction):
     if interaction.guild is None:
         return await interaction.response.send_message("Только на сервере.", ephemeral=True)
     if not is_staff_interaction(interaction):
         return await interaction.response.send_message("Нужна роль Ticket Staff или права.", ephemeral=True)
-    file = discord.File("assets/falcons_ticket.png", filename="falcons.png")
+    file = discord.File("assets/paradox_ticket.png", filename="paradox.png")
     await interaction.channel.send(file=file, view=build_ticket_panel_view())
     await interaction.response.send_message("Панель заявок опубликована.", ephemeral=True)
 
-@bot.tree.command(name="setup_recruitment", description="Опубликовать FALCONS RECRUITMENT в текущем канале")
+@bot.tree.command(name="setup_recruitment", description="Опубликовать PARADOX RECRUITMENT в текущем канале")
 async def setup_recruitment(interaction):
     if interaction.guild is None:
         return await interaction.response.send_message("Только на сервере.", ephemeral=True)
@@ -3339,18 +3383,18 @@ async def setup_recruitment(interaction):
         return await interaction.response.send_message("Нужна роль Ticket Staff или права.", ephemeral=True)
 
     existing = await find_recruitment_message(interaction.channel)
-    file_banner = discord.File("assets/falcons_recruitment_banner.jpg", filename="falcons_recruitment_banner.jpg")
+    file_banner = discord.File("assets/paradox_recruitment_banner.jpg", filename="paradox_recruitment_banner.jpg")
     if existing is not None:
         if existing.flags.value & (1 << 15):
             await existing.edit(view=build_recruitment_view(), attachments=[file_banner])
-            return await interaction.response.send_message("FALCONS RECRUITMENT обновлён.", ephemeral=True)
+            return await interaction.response.send_message("PARADOX RECRUITMENT обновлён.", ephemeral=True)
         await existing.delete()
         await interaction.channel.send(view=build_recruitment_view(), file=file_banner)
         return await interaction.response.send_message(
-            "Старый embed-пост удалён, FALCONS RECRUITMENT опубликован в Components V2.", ephemeral=True)
+            "Старый embed-пост удалён, PARADOX RECRUITMENT опубликован в Components V2.", ephemeral=True)
 
     await interaction.channel.send(view=build_recruitment_view(), file=file_banner)
-    await interaction.response.send_message("FALCONS RECRUITMENT опубликован.", ephemeral=True)
+    await interaction.response.send_message("PARADOX RECRUITMENT опубликован.", ephemeral=True)
 
 @bot.tree.command(name="setup_roles", description="Опубликовать панель само-ролей")
 async def setup_roles(interaction):
@@ -3366,7 +3410,7 @@ async def setup_roles(interaction):
                           description=("🎭 Выбирай ТОЛЬКО ОДНУ роль — она показывает кем ты пришёл в клан.\n\n"
                                        "🛡 Роль не даёт прав. Даже «Коллер» не сможет кикать или банить.\n"
                                        "Права выдаёт только лидер вручную.\n\n"
-                                       "✅ Выбрал роль → получил MAIN → ты в FALCON."))
+                                       "✅ Выбрал роль → получил MAIN → ты в PARADOX."))
     await interaction.channel.send(embed=embed, view=SelfRolesView(roles))
     await interaction.response.send_message("Панель само-ролей опубликована.", ephemeral=True)
 
@@ -3512,7 +3556,7 @@ async def on_message(message):
         return
     channel = message.channel
     is_clan_ticket = (isinstance(channel, discord.TextChannel) and bool(channel.topic)
-                      and "FLCN_TICKET|type=clan|" in channel.topic)
+                      and any(f"{tag}|type=clan|" in channel.topic for tag in TICKET_TOPIC_TAGS))
     if is_clan_ticket:
         bm_match = re.search(r"https?://(?:www\.)?battlemetrics\.com/players/(\d+)(?:[^\s]*)?", message.content, re.IGNORECASE)
         steam_match = re.search(r"https?://(?:www\.)?steamcommunity\.com/(?:profiles/\d+|id/[^/\s?#]+)(?:[^\s]*)?", message.content, re.IGNORECASE)
@@ -3534,7 +3578,7 @@ async def on_message(message):
 def _check_secret(request):
     if not API_SECRET_KEY:
         return False
-    return request.headers.get("X-Falcons-Secret", "") == API_SECRET_KEY
+    return api_secret_matches(request)
 
 def _get_guild_and_actor(data):
     guild = _resolve_guild(data.get("guild_id"))
@@ -3648,7 +3692,7 @@ async def http_reject_ticket(request):
         log.exception("Не удалось отправить сообщение об отказе с сайта")
     if member:
         try:
-            await member.send(f"Твоя заявка в FALCONS (тикет №{t['number']}) отклонена.\n**Причина:** {reason}")
+            await member.send(f"Твоя заявка в PARADOX (тикет №{t['number']}) отклонена.\n**Причина:** {reason}")
         except discord.Forbidden:
             pass
         except Exception:
@@ -4188,10 +4232,10 @@ async def _do_punishment(guild, mod, member, action, reason, duration_minutes=No
         expires_at = int(time.time()) + duration
         duration_text = f"{duration_minutes} мин"
     dm_messages = {
-        "warn": f"Ты получил предупреждение на сервере FALCONS.\n**Причина:** {reason}",
-        "timeout": f"Тебе выдан таймаут на {duration_minutes} мин на сервере FALCONS.\n**Причина:** {reason}",
-        "kick": f"Ты кикнут с сервера FALCONS.\n**Причина:** {reason}",
-        "ban": f"Ты забанен на сервере FALCONS.\n**Причина:** {reason}",
+        "warn": f"Ты получил предупреждение на сервере PARADOX.\n**Причина:** {reason}",
+        "timeout": f"Тебе выдан таймаут на {duration_minutes} мин на сервере PARADOX.\n**Причина:** {reason}",
+        "kick": f"Ты кикнут с сервера PARADOX.\n**Причина:** {reason}",
+        "ban": f"Ты забанен на сервере PARADOX.\n**Причина:** {reason}",
     }
     try:
         await member.send(dm_messages[action])
@@ -4479,7 +4523,7 @@ async def award_invite_rewards(guild, inviter):
         if role in inviter.roles:
             continue
         try:
-            await inviter.add_roles(role, reason=f"FLCN: {threshold} приглашений")
+            await inviter.add_roles(role, reason=f"PRDX: {threshold} приглашений")
         except (discord.Forbidden, discord.HTTPException):
             log.exception("Не удалось выдать награду за инвайты")
             continue
@@ -4553,7 +4597,7 @@ async def send_goodbye(member):
         log.warning("goodbye_channel=%s не найден", channel_id)
         return
     template = get_setting("goodbye_text") or GOODBYE_TEXT
-    text = _format_member_text(template, member, f"{member.display_name} покинул сервер FALCONS.")
+    text = _format_member_text(template, member, f"{member.display_name} покинул сервер PARADOX.")
     embed = discord.Embed(description=text, color=discord.Color.dark_gray())
     try:
         await channel.send(embed=embed)
@@ -4574,7 +4618,7 @@ async def push_invites(guild):
         async with aiohttp.ClientSession(timeout=timeout) as s:
             async with s.post(f"{WEBSITE_URL}/api/update-invites",
                               json={"guild_id": str(guild.id), "top": top, "complete": True},
-                              headers={"X-Falcons-Secret": API_SECRET_KEY}) as r:
+                              headers=api_auth_headers()) as r:
                 if r.status != 200:
                     log.error("update-invites HTTP %s", r.status)
     except Exception:
@@ -4635,7 +4679,7 @@ async def antispam_listener(message: discord.Message):
     if not isinstance(message.author, discord.Member) or has_staff_perms(message.author):
         return
     channel = message.channel
-    if isinstance(channel, discord.TextChannel) and channel.topic and "FLCN_TICKET" in channel.topic:
+    if isinstance(channel, discord.TextChannel) and channel.topic and any(tag in channel.topic for tag in TICKET_TOPIC_TAGS):
         return
     now = time.monotonic()
     stamps = _spam_tracker.setdefault(message.author.id, [])
