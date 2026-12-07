@@ -1812,12 +1812,34 @@ def parse_display_name(value):
         return parts[0], ""
     return parts[0], " ".join(parts[1:])
 
+PRDX_NICK_PREFIX = "PRDX. | "
+LEGACY_NICK_TAG = "FLCN"
+
+
+def legacy_nick_to_prdx(nick):
+    """Пересобирает ник с префиксом FLCN в PRDX, сохраняя остальные части.
+
+    Возвращает "" если ник не legacy или пересобрать нельзя.
+    """
+    raw = str(nick or "").strip()
+    if not raw or not raw.casefold().startswith(LEGACY_NICK_TAG.casefold()):
+        return ""
+    if "|" in raw:
+        rest = raw.split("|", 1)[1].strip()
+    else:
+        rest = raw[len(LEGACY_NICK_TAG):].strip(" .|")
+    if not rest:
+        return ""
+    new = (PRDX_NICK_PREFIX + rest)[:32]
+    return new if new != raw else ""
+
+
 def build_team_nick(steam_nick, real_name):
     steam = clean_nick_part(steam_nick)
     if not steam:
         return ""
     real = clean_nick_part(real_name)
-    nick = f"PRDX. | {steam}"
+    nick = f"{PRDX_NICK_PREFIX}{steam}"
     if real:
         nick += f" | {real}"
     return nick[:32]
@@ -1832,9 +1854,14 @@ def update_steam_nick(current_nick, old_steam, new_steam):
     new = clean_nick_part(new_steam)
     if not new:
         return ""
-    prefix = "PRDX. | "
+    prefix = PRDX_NICK_PREFIX
     if not current or not _is_prdx_nick(current):
         return f"{prefix}{new}"[:32]
+    if current.casefold().startswith(LEGACY_NICK_TAG.casefold()):
+        # Старый ник FLCN -> переводим на PRDX, иначе Steam-часть не обновится.
+        current = legacy_nick_to_prdx(current)
+        if not current:
+            return ""
     if not current.startswith(prefix):
         return ""
     rest = current[len(prefix):]
@@ -2050,6 +2077,79 @@ async def sync_team_member_to_public(member, reason):
 def _is_prdx_nick(nick):
     # Accept legacy "FLCN" nicks so existing members keep being recognised.
     return bool(nick) and nick.strip().casefold().startswith(("prdx", "flcn"))
+
+NICK_MIGRATION = {
+    "running": False,
+    "dry_run": False,
+    "total": 0,
+    "changed": 0,
+    "failed": 0,
+    "skipped": 0,
+    "finished": False,
+    "last_error": "",
+    "samples": [],
+    "started_at": 0,
+    "updated_at": 0,
+}
+
+
+async def migrate_legacy_nicks(dry_run=True, guild_ids=None):
+    """Разово переводит ники FLCN. | ... на PRDX. | ..."""
+    state = NICK_MIGRATION
+    state.update({
+        "running": True, "dry_run": dry_run, "total": 0, "changed": 0,
+        "failed": 0, "skipped": 0, "finished": False, "last_error": "",
+        "samples": [], "started_at": int(time.time()), "updated_at": int(time.time()),
+    })
+    try:
+        targets = []
+        for guild in bot.guilds:
+            if guild_ids and guild.id not in guild_ids:
+                continue
+            try:
+                await guild.chunk()
+            except Exception:
+                log.exception("nick_migrate: не удалось загрузить участников %s", guild.id)
+            for member in guild.members:
+                if member.bot:
+                    continue
+                new_nick = legacy_nick_to_prdx(member.nick)
+                if new_nick:
+                    targets.append((guild, member, new_nick))
+        state["total"] = len(targets)
+        state["updated_at"] = int(time.time())
+        log.info("nick_migrate: найдено %d ников FLCN (dry_run=%s)", len(targets), dry_run)
+        for guild, member, new_nick in targets:
+            old_nick = member.nick or ""
+            if len(state["samples"]) < 10:
+                state["samples"].append({"guild": guild.id, "old": old_nick, "new": new_nick})
+            if dry_run:
+                state["changed"] += 1
+                state["updated_at"] = int(time.time())
+                continue
+            try:
+                await member.edit(nick=new_nick, reason="PRDX rebrand: FLCN -> PRDX")
+                state["changed"] += 1
+                log_action(guild.id, "nick_set", target=member, details=new_nick)
+                log.info("nick_migrate: %s -> %s", old_nick, new_nick)
+            except discord.Forbidden:
+                state["failed"] += 1
+                state["last_error"] = "forbidden"
+                log.warning("nick_migrate: нет прав на ник %s", member.id)
+            except discord.HTTPException:
+                state["failed"] += 1
+                state["last_error"] = "http"
+                log.exception("nick_migrate: не удалось сменить ник %s", member.id)
+            state["updated_at"] = int(time.time())
+            await asyncio.sleep(1.0)
+    except Exception as exc:
+        state["last_error"] = str(exc)[:200]
+        log.exception("nick_migrate: общий сбой")
+    finally:
+        state["running"] = False
+        state["finished"] = True
+        state["updated_at"] = int(time.time())
+        log.info("nick_migrate: завершено, изменено %d, ошибок %d", state["changed"], state["failed"])
 
 async def restore_public_nick(member, reason):
     nick = member.nick
@@ -3210,6 +3310,22 @@ async def players_update_cmd(interaction):
         f"Список игроков обновлён: {result['players']}. Сообщение: {result['message_id']}.",
         ephemeral=True)
 
+@bot.tree.command(name="nick_migrate", description="Заменить префикс FLCN на PRDX в никах участников")
+@app_commands.describe(apply="True — реально менять ники, False — только показать список")
+async def nick_migrate_cmd(interaction, apply: bool = False):
+    if interaction.guild is None:
+        return await interaction.response.send_message("Только на сервере.", ephemeral=True)
+    if not interaction.user.guild_permissions.manage_guild:
+        return await interaction.response.send_message("Нужны права «Управлять сервером».", ephemeral=True)
+    if NICK_MIGRATION["running"]:
+        return await interaction.response.send_message(
+            f"Миграция уже идёт: {NICK_MIGRATION['changed']}/{NICK_MIGRATION['total']}.", ephemeral=True)
+    await interaction.response.defer(ephemeral=True, thinking=True)
+    asyncio.create_task(migrate_legacy_nicks(dry_run=not apply))
+    mode = "запущена" if apply else "запущена в режиме проверки (без изменений)"
+    await interaction.followup.send(
+        f"Миграция ников {mode}. Прогресс смотри в логах или через /nick_migrate повторно.", ephemeral=True)
+
 @bot.tree.command(name="player", description="Пробить Rust-игрока по Steam ID, ссылке или @упоминанию")
 @app_commands.describe(identifier="Steam ID, vanity URL или Discord-упоминание игрока")
 async def player_lookup(interaction, identifier: str):
@@ -3935,6 +4051,24 @@ async def http_players_update(request):
         return aiohttp_web.json_response({"ok": False, "error": "roster unavailable"}, status=503)
     return aiohttp_web.json_response({"ok": True, **result})
 
+async def http_nick_migrate(request):
+    if not _check_secret(request):
+        return aiohttp_web.json_response({"ok": False, "error": "unauthorized"}, status=401)
+    try:
+        data = await request.json()
+    except Exception:
+        data = {}
+    dry_run = not (isinstance(data, dict) and data.get("dry_run") is False)
+    if NICK_MIGRATION["running"]:
+        return aiohttp_web.json_response({"ok": True, "already_running": True, **NICK_MIGRATION})
+    asyncio.create_task(migrate_legacy_nicks(dry_run=dry_run))
+    return aiohttp_web.json_response({"ok": True, "started": True, "dry_run": dry_run})
+
+async def http_nick_migrate_status(request):
+    if not _check_secret(request):
+        return aiohttp_web.json_response({"ok": False, "error": "unauthorized"}, status=401)
+    return aiohttp_web.json_response({"ok": True, **NICK_MIGRATION})
+
 _meetings_running = set()
 
 async def run_meeting(guild, voice, actor):
@@ -4178,6 +4312,8 @@ async def start_bot_http():
     app.router.add_post("/bot/invites/reward", http_invite_reward)
     app.router.add_post("/bot/clan-sync", http_clan_sync)
     app.router.add_post("/bot/players-update", http_players_update)
+    app.router.add_post("/bot/nick-migrate", http_nick_migrate)
+    app.router.add_get("/bot/nick-migrate", http_nick_migrate_status)
     app.router.add_get("/bot/status", http_bot_status)
     app.router.add_get("/bot/settings", http_get_settings)
     app.router.add_post("/bot/settings", http_set_settings)
