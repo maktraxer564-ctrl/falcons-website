@@ -1181,6 +1181,7 @@ async def on_ready():
     if not players_roster_loop.is_running():
         players_roster_loop.start()
     await refresh_existing_recruitment_message()
+    await refresh_existing_ticket_panel()
     for guild in bot.guilds:
         if GUILD_ID and guild.id == GUILD_ID:
             continue
@@ -2718,6 +2719,69 @@ async def refresh_existing_recruitment_message():
     except (discord.Forbidden, discord.HTTPException):
         log.exception("Unable to update recruitment message: %s", message.id)
     recruitment_layout_refresh_done = True
+
+
+ticket_panel_refresh_done = False
+
+
+def ticket_panel_matches(message):
+    """Match the Components V2 ticket panel posted by /setup_tickets."""
+    if bot.user and message.author.id != bot.user.id:
+        return False
+
+    def walk(components):
+        for comp in components or []:
+            joined = str(comp)
+            media = getattr(comp, "media", None)
+            url = getattr(media, "url", None)
+            if isinstance(url, str):
+                joined += "\n" + url
+            for item in getattr(comp, "items", None) or []:
+                iurl = getattr(getattr(item, "media", None), "url", None)
+                if isinstance(iurl, str):
+                    joined += "\n" + iurl
+                joined += "\n" + str(item)
+            if "Тикет ты можешь открыть" in joined:
+                return True
+            if walk(getattr(comp, "children", None)):
+                return True
+            if walk(getattr(comp, "items", None)):
+                return True
+        return False
+
+    return walk(message.components)
+
+
+async def refresh_existing_ticket_panel():
+    """Re-upload the ticket panel art without creating a duplicate post."""
+    global ticket_panel_refresh_done
+    if ticket_panel_refresh_done or not GUILD_ID:
+        return
+    guild = bot.get_guild(GUILD_ID)
+    if guild is None:
+        return
+    panel_file = discord.File("assets/paradox_ticket.png", filename="paradox.png")
+    posts = []
+    for channel in guild.text_channels:
+        try:
+            async for message in channel.history(limit=100):
+                if ticket_panel_matches(message):
+                    posts.append(message)
+        except Exception:
+            log.exception("Не удалось проверить канал %s", channel.id)
+    ticket_panel_refresh_done = True
+    if not posts:
+        return
+    posts.sort(key=lambda m: m.created_at)
+    target = posts[-1]
+    for message in posts[:-1]:
+        log.info("Ticket panel duplicate left untouched: %s (channel %s)",
+                 message.id, message.channel.id)
+    try:
+        await target.edit(view=build_ticket_panel_view(), attachments=[panel_file])
+        log.info("Ticket panel updated: %s", target.id)
+    except (discord.Forbidden, discord.HTTPException):
+        log.exception("Unable to update ticket panel: %s", target.id)
 
 
 def build_ticket_panel_view():
