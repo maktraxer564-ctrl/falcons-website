@@ -3356,6 +3356,99 @@ async def wipe_command(interaction: discord.Interaction, title: str, description
         return await interaction.followup.send("Discord не принял объявление. Проверь текст и попробуй ещё раз.", ephemeral=True)
     await interaction.followup.send(f"Объявление о вайпе опубликовано в {channel.mention}.", ephemeral=True)
 
+@bot.tree.command(name="wipe_news", description="Опубликовать новость о вайпе: пинги в канал и рассылка в ЛС")
+@app_commands.describe(text="Текст новости", channel="Канал (по умолчанию текущий)", image="Картинка (необязательно)")
+async def wipe_news_command(interaction: discord.Interaction, text: str, channel: discord.TextChannel = None,
+                            image: discord.Attachment = None):
+    if not is_staff_interaction(interaction):
+        return await interaction.response.send_message(
+            "Недостаточно прав: нужна роль стаффа или права управления сервером.", ephemeral=True)
+    text = text.strip()
+    if not text or len(text) > 3500:
+        return await interaction.response.send_message("Текст новости пустой или длиннее 3500 символов.", ephemeral=True)
+    channel = channel or interaction.channel
+    if not isinstance(channel, discord.TextChannel):
+        return await interaction.response.send_message("Выбери текстовый канал.", ephemeral=True)
+    image_url = None
+    if image is not None:
+        if not (image.content_type or "").lower().startswith("image/"):
+            return await interaction.response.send_message("Прикрепи файл-картинку (jpg/png/webp/gif).", ephemeral=True)
+        image_url = image.url
+    await interaction.response.defer(ephemeral=True, thinking=True)
+    embed = discord.Embed(title="📰 WIPE NEWS", description=text,
+                          color=discord.Color.from_rgb(220, 38, 38), timestamp=discord.utils.utcnow())
+    if image_url:
+        embed.set_image(url=image_url)
+    embed.set_footer(text=f"Опубликовал {interaction.user.display_name}")
+    try:
+        news = await channel.send(embed=embed)
+    except discord.Forbidden:
+        return await interaction.followup.send("У бота нет прав писать в этот канал.", ephemeral=True)
+    except discord.HTTPException:
+        log.exception("WIPE NEWS: не удалось опубликовать новость")
+        return await interaction.followup.send("Discord не принял сообщение. Попробуй ещё раз.", ephemeral=True)
+    asyncio.create_task(_wipe_news_pings_and_dms(interaction.guild, channel, news, text))
+    await interaction.followup.send(f"📰 WIPE NEWS опубликована в {channel.mention}. Пинги 3× и рассылка в ЛС пошли.", ephemeral=True)
+
+
+async def _wipe_news_pings_and_dms(guild, channel, news, text):
+    try:
+        clan_role_id = _config_id(guild, "clan_role", CLAN_ROLE_ID)
+        clan_role = guild.get_role(clan_role_id) if clan_role_id else None
+        if clan_role is None:
+            clan_role = discord.utils.find(lambda r: r.name.casefold() == "clan", guild.roles)
+        ping_mention = clan_role.mention if clan_role is not None else "@everyone"
+        for i in range(3):
+            if i:
+                await asyncio.sleep(60)
+            try:
+                await channel.send(f"🚨 {ping_mention} **WIPE NEWS** — {news.jump_url}",
+                                   allowed_mentions=discord.AllowedMentions(everyone=True, roles=True))
+                log.info("WIPE NEWS: пинг %s/3 отправлен (%s), guild %s", i + 1, ping_mention, guild.id)
+            except discord.HTTPException as e:
+                if e.status == 429:
+                    log.warning("WIPE NEWS: пинги остановлены (rate limit), guild %s", guild.id)
+                else:
+                    log.exception("WIPE NEWS: пинг не отправлен")
+                break
+        candidates = []
+        if clan_role is not None:
+            for m in guild.members:
+                if m.bot or clan_role not in m.roles:
+                    continue
+                if m.status in (discord.Status.offline, discord.Status.invisible):
+                    continue
+                if m.voice is not None:
+                    continue
+                candidates.append(m)
+        log.info("WIPE NEWS: ЛС-кандидатов %s, guild %s", len(candidates), guild.id)
+        dm_text = f"📰 **WIPE NEWS**\n{text}\n\n{news.jump_url}"[:2000]
+        sent = 0
+        for idx, member in enumerate(candidates):
+            if idx:
+                await asyncio.sleep(15)
+            try:
+                await member.send(dm_text)
+                sent += 1
+            except discord.Forbidden:
+                log.info("WIPE NEWS: ЛС закрыты у %s", member.id)
+            except discord.HTTPException as e:
+                if e.status == 429:
+                    log.warning("WIPE NEWS: rate limit на ЛС, пауза 60 сек")
+                    await asyncio.sleep(60)
+                    try:
+                        await member.send(dm_text)
+                        sent += 1
+                    except Exception:
+                        log.exception("WIPE NEWS: ЛС не отправлено")
+                else:
+                    log.exception("WIPE NEWS: ЛС не отправлено")
+            except Exception:
+                log.exception("WIPE NEWS: ЛС не отправлено")
+        log.info("WIPE NEWS: ЛС отправлено %s из %s, guild %s", sent, len(candidates), guild.id)
+    except Exception:
+        log.exception("WIPE NEWS: непредвиденная ошибка")
+
 @bot.tree.command(name="falcons_stats", description="Обновить счётчики сервера")
 async def paradox_stats(interaction):
     if interaction.guild is None:
