@@ -210,6 +210,12 @@ def init_db():
             updated_at INTEGER,
             joins_7d TEXT
         );
+        CREATE TABLE IF NOT EXISTS bot_guilds (
+            guild_id TEXT PRIMARY KEY,
+            name TEXT,
+            members INTEGER NOT NULL DEFAULT 0,
+            updated_at INTEGER
+        );
         """)
         conn.execute("INSERT OR IGNORE INTO stats(id) VALUES(1)")
         conn.execute("INSERT OR IGNORE INTO staff_meta(id) VALUES(1)")
@@ -518,6 +524,48 @@ def update_stats():
             "INSERT INTO stats_history(ts, total, online, clan, guild_id) VALUES(?,?,?,?,?)",
             (now, values["total"], values["online"], values["clan"], guild_id))
     return jsonify({"ok": True})
+
+@app.post("/api/update-guilds")
+def update_guilds():
+    provided = request.headers.get("X-Paradox-Secret") or request.headers.get("X-Falcons-Secret") or ""
+    if not API_SECRET_KEY or not hmac.compare_digest(provided.encode(), API_SECRET_KEY.encode()):
+        return jsonify({"ok": False, "error": "unauthorized"}), 401
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict) or not isinstance(data.get("guilds"), list):
+        return jsonify({"ok": False, "error": "invalid json"}), 400
+    items = []
+    now = int(time.time())
+    for g in data["guilds"]:
+        if not isinstance(g, dict):
+            continue
+        gid = _id_str(g.get("id"))
+        if gid is None:
+            continue
+        name = g.get("name")
+        if not isinstance(name, str) or not name.strip():
+            name = f"Сервер {gid}"
+        members = g.get("members")
+        if isinstance(members, bool) or not isinstance(members, int) or members < 0:
+            members = 0
+        items.append((gid, name.strip()[:100], members, now))
+    if not items:
+        return jsonify({"ok": False, "error": "no guilds"}), 400
+    with _db() as conn:
+        conn.execute("DELETE FROM bot_guilds")
+        conn.executemany(
+            "INSERT INTO bot_guilds(guild_id, name, members, updated_at) VALUES(?,?,?,?)",
+            items)
+    return jsonify({"ok": True, "count": len(items)})
+
+def _stored_guilds():
+    try:
+        with _db() as conn:
+            rows = conn.execute(
+                "SELECT guild_id, name, members FROM bot_guilds ORDER BY rowid").fetchall()
+    except sqlite3.Error:
+        return []
+    return [{"id": r["guild_id"], "name": r["name"] or f"Сервер {r['guild_id']}",
+             "members": int(r["members"] or 0)} for r in rows]
 
 @app.post("/api/update-staff")
 def update_staff():
@@ -1036,7 +1084,9 @@ def api_guilds():
     if not user:
         return jsonify({"ok": False, "error": "unauthorized"}), 401
     guilds = _fetch_bot_guilds()
-    if guilds is None:
+    if not guilds:
+        guilds = _stored_guilds()
+    if not guilds:
         guilds = [{"id": GUILD_ID, "name": "Основной сервер", "members": 0}] if GUILD_ID else []
     current = _current_guild()
     if not any(g["id"] == current for g in guilds):
@@ -1055,7 +1105,9 @@ def api_select_guild():
     if guild_id is None:
         return jsonify({"ok": False, "error": "invalid guild_id"}), 400
     guilds = _fetch_bot_guilds()
-    if guilds is None:
+    if not guilds:
+        guilds = _stored_guilds()
+    if not guilds:
         if GUILD_ID and guild_id == GUILD_ID:
             session["guild_id"] = guild_id
             return jsonify({"ok": True, "guild_id": guild_id, "name": "Основной сервер"})
