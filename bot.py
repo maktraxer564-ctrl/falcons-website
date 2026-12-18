@@ -3356,98 +3356,49 @@ async def wipe_command(interaction: discord.Interaction, title: str, description
         return await interaction.followup.send("Discord не принял объявление. Проверь текст и попробуй ещё раз.", ephemeral=True)
     await interaction.followup.send(f"Объявление о вайпе опубликовано в {channel.mention}.", ephemeral=True)
 
-@bot.tree.command(name="wipe_news", description="Опубликовать новость о вайпе: пинги в канал и рассылка в ЛС")
-@app_commands.describe(text="Текст новости", channel="Канал (по умолчанию текущий)", image="Картинка (необязательно)")
-async def wipe_news_command(interaction: discord.Interaction, text: str, channel: discord.TextChannel = None,
-                            image: discord.Attachment = None):
+@bot.tree.command(name="wipe_news", description="Новость о вайпе (то же оповещение, что «Собрание»: 3 пинга + ЛС)")
+@app_commands.describe(text="Текст новости", channel="Канал для пингов (по умолчанию канал собрания)")
+async def wipe_news_command(interaction: discord.Interaction, text: str, channel: discord.TextChannel = None):
     if not is_staff_interaction(interaction):
         return await interaction.response.send_message(
             "Недостаточно прав: нужна роль стаффа или права управления сервером.", ephemeral=True)
+    if interaction.guild is None:
+        return await interaction.response.send_message("Только на сервере.", ephemeral=True)
     text = text.strip()
-    if not text or len(text) > 3500:
-        return await interaction.response.send_message("Текст новости пустой или длиннее 3500 символов.", ephemeral=True)
-    channel = channel or interaction.channel
-    if not isinstance(channel, discord.TextChannel):
+    if not text or len(text) > 1500:
+        return await interaction.response.send_message("Текст новости пустой или длиннее 1500 символов.", ephemeral=True)
+    if interaction.guild.id in _meetings_running:
+        return await interaction.response.send_message("Оповещение уже идёт, подожди.", ephemeral=True)
+    ping_channel = channel
+    if ping_channel is None:
+        meeting_channel_id = _config_id(interaction.guild, "meeting_channel", MEETING_CHANNEL_ID)
+        ping_channel = interaction.guild.get_channel(meeting_channel_id) if meeting_channel_id else None
+    if ping_channel is None:
+        ping_channel = interaction.channel
+    if not isinstance(ping_channel, discord.TextChannel):
         return await interaction.response.send_message("Выбери текстовый канал.", ephemeral=True)
-    image_url = None
-    if image is not None:
-        if not (image.content_type or "").lower().startswith("image/"):
-            return await interaction.response.send_message("Прикрепи файл-картинку (jpg/png/webp/gif).", ephemeral=True)
-        image_url = image.url
+    _meetings_running.add(interaction.guild.id)
     await interaction.response.defer(ephemeral=True, thinking=True)
-    embed = discord.Embed(title="📰 WIPE NEWS", description=text,
-                          color=discord.Color.from_rgb(220, 38, 38), timestamp=discord.utils.utcnow())
-    if image_url:
-        embed.set_image(url=image_url)
-    embed.set_footer(text=f"Опубликовал {interaction.user.display_name}")
-    try:
-        news = await channel.send(embed=embed)
-    except discord.Forbidden:
-        return await interaction.followup.send("У бота нет прав писать в этот канал.", ephemeral=True)
-    except discord.HTTPException:
-        log.exception("WIPE NEWS: не удалось опубликовать новость")
-        return await interaction.followup.send("Discord не принял сообщение. Попробуй ещё раз.", ephemeral=True)
-    asyncio.create_task(_wipe_news_pings_and_dms(interaction.guild, channel, news, text))
-    await interaction.followup.send(f"📰 WIPE NEWS опубликована в {channel.mention}. Пинги 3× и рассылка в ЛС пошли.", ephemeral=True)
+    asyncio.create_task(_run_wipe_news(interaction.guild, ping_channel, interaction.user, text))
+    await interaction.followup.send(
+        f"📰 WIPE NEWS запущена (как «Собрание»): 3 пинга в {ping_channel.mention} и рассылка в ЛС.", ephemeral=True)
 
 
-async def _wipe_news_pings_and_dms(guild, channel, news, text):
+async def _run_wipe_news(guild, ping_channel, actor, text):
     try:
-        clan_role_id = _config_id(guild, "clan_role", CLAN_ROLE_ID)
-        clan_role = guild.get_role(clan_role_id) if clan_role_id else None
-        if clan_role is None:
-            clan_role = discord.utils.find(lambda r: r.name.casefold() == "clan", guild.roles)
-        ping_mention = clan_role.mention if clan_role is not None else "@everyone"
-        for i in range(3):
-            if i:
-                await asyncio.sleep(60)
-            try:
-                await channel.send(f"🚨 {ping_mention} **WIPE NEWS** — {news.jump_url}",
-                                   allowed_mentions=discord.AllowedMentions(everyone=True, roles=True))
-                log.info("WIPE NEWS: пинг %s/3 отправлен (%s), guild %s", i + 1, ping_mention, guild.id)
-            except discord.HTTPException as e:
-                if e.status == 429:
-                    log.warning("WIPE NEWS: пинги остановлены (rate limit), guild %s", guild.id)
-                else:
-                    log.exception("WIPE NEWS: пинг не отправлен")
-                break
-        candidates = []
-        if clan_role is not None:
-            for m in guild.members:
-                if m.bot or clan_role not in m.roles:
-                    continue
-                if m.status in (discord.Status.offline, discord.Status.invisible):
-                    continue
-                if m.voice is not None:
-                    continue
-                candidates.append(m)
-        log.info("WIPE NEWS: ЛС-кандидатов %s, guild %s", len(candidates), guild.id)
-        dm_text = f"📰 **WIPE NEWS**\n{text}\n\n{news.jump_url}"[:2000]
-        sent = 0
-        for idx, member in enumerate(candidates):
-            if idx:
-                await asyncio.sleep(15)
-            try:
-                await member.send(dm_text)
-                sent += 1
-            except discord.Forbidden:
-                log.info("WIPE NEWS: ЛС закрыты у %s", member.id)
-            except discord.HTTPException as e:
-                if e.status == 429:
-                    log.warning("WIPE NEWS: rate limit на ЛС, пауза 60 сек")
-                    await asyncio.sleep(60)
-                    try:
-                        await member.send(dm_text)
-                        sent += 1
-                    except Exception:
-                        log.exception("WIPE NEWS: ЛС не отправлено")
-                else:
-                    log.exception("WIPE NEWS: ЛС не отправлено")
-            except Exception:
-                log.exception("WIPE NEWS: ЛС не отправлено")
-        log.info("WIPE NEWS: ЛС отправлено %s из %s, guild %s", sent, len(candidates), guild.id)
+        sent, total = await clan_announce(
+            guild, ping_channel,
+            lambda mention: f"📰 {mention} **WIPE NEWS**\n{text}",
+            lambda member: f"📰 **WIPE NEWS**\n{text}",
+            "WIPE NEWS")
+        fields = [("Канал", ping_channel.mention),
+                  ("Запустил", f"{actor} (`{actor.id}`)"),
+                  ("ЛС", f"Отправлено {sent} из {total}")]
+        await send_staff_log(guild, make_log_embed("📰 WIPE NEWS", discord.Color.red(), fields))
     except Exception:
         log.exception("WIPE NEWS: непредвиденная ошибка")
+    finally:
+        _meetings_running.discard(guild.id)
 
 @bot.tree.command(name="falcons_stats", description="Обновить счётчики сервера")
 async def paradox_stats(interaction):
@@ -4263,32 +4214,29 @@ async def http_nick_migrate_status(request):
 
 _meetings_running = set()
 
-async def run_meeting(guild, voice, actor):
+async def clan_announce(guild, ping_channel, ping_builder, dm_builder, tag):
+    """Общее оповещение клана: 3 пинга в канал (60 сек между) + ЛС участникам клана онлайн и не в войсе."""
     try:
-        log.info("Собрание: старт, guild %s, войс %s", guild.id, voice.id)
         clan_role_id = _config_id(guild, "clan_role", CLAN_ROLE_ID)
         clan_role = guild.get_role(clan_role_id) if clan_role_id else None
         if clan_role is None:
             clan_role = discord.utils.find(lambda r: r.name.casefold() == "clan", guild.roles)
         ping_mention = clan_role.mention if clan_role is not None else "@everyone"
-        meeting_channel_id = _config_id(guild, "meeting_channel", MEETING_CHANNEL_ID)
-        meeting_channel = guild.get_channel(meeting_channel_id) if meeting_channel_id else None
-        if meeting_channel is None:
-            log.warning("Собрание: канал пингов не найден (id %s), guild %s", meeting_channel_id, guild.id)
+        if ping_channel is None:
+            log.warning("%s: канал пингов не найден, guild %s", tag, guild.id)
         else:
             for i in range(3):
                 if i:
                     await asyncio.sleep(60)
                 try:
-                    await meeting_channel.send(
-                        f"🚨 {ping_mention} Собрание клана! Заходим в войс: 🔊 {voice.name}",
-                        allowed_mentions=discord.AllowedMentions(everyone=True, roles=True))
-                    log.info("Собрание: пинг %s/3 отправлен (%s), guild %s", i + 1, ping_mention, guild.id)
+                    await ping_channel.send(ping_builder(ping_mention),
+                                            allowed_mentions=discord.AllowedMentions(everyone=True, roles=True))
+                    log.info("%s: пинг %s/3 отправлен (%s), guild %s", tag, i + 1, ping_mention, guild.id)
                 except discord.HTTPException as e:
                     if e.status == 429:
-                        log.warning("Собрание: пинги остановлены (rate limit), guild %s", guild.id)
+                        log.warning("%s: пинги остановлены (rate limit), guild %s", tag, guild.id)
                     else:
-                        log.exception("Собрание: пинг не отправлен")
+                        log.exception("%s: пинг не отправлен", tag)
                     break
         candidates = []
         if clan_role is not None:
@@ -4300,34 +4248,51 @@ async def run_meeting(guild, voice, actor):
                 if m.voice is not None:
                     continue
                 candidates.append(m)
-        log.info("Собрание: ЛС-кандидатов %s, guild %s", len(candidates), guild.id)
+        log.info("%s: ЛС-кандидатов %s, guild %s", tag, len(candidates), guild.id)
         sent = 0
         for idx, member in enumerate(candidates):
             if idx:
                 await asyncio.sleep(15)
-            text = f"🚨 {member.display_name}, собрание клана! Заходим в войс: 🔊 {voice.name}"
+            text = dm_builder(member)
             try:
                 await member.send(text)
                 sent += 1
             except discord.Forbidden:
-                log.info("Собрание: ЛС закрыты у %s", member.id)
+                log.info("%s: ЛС закрыты у %s", tag, member.id)
             except discord.HTTPException as e:
                 if e.status == 429:
-                    log.warning("Собрание: rate limit на ЛС, пауза 60 сек")
+                    log.warning("%s: rate limit на ЛС, пауза 60 сек", tag)
                     await asyncio.sleep(60)
                     try:
                         await member.send(text)
                         sent += 1
                     except Exception:
-                        log.exception("Собрание: ЛС не отправлено")
+                        log.exception("%s: ЛС не отправлено", tag)
                 else:
-                    log.exception("Собрание: ЛС не отправлено")
+                    log.exception("%s: ЛС не отправлено", tag)
             except Exception:
-                log.exception("Собрание: ЛС не отправлено")
+                log.exception("%s: ЛС не отправлено", tag)
+        log.info("%s: ЛС отправлено %s из %s, guild %s", tag, sent, len(candidates), guild.id)
+        return sent, len(candidates)
+    except Exception:
+        log.exception("%s: непредвиденная ошибка", tag)
+        return 0, 0
+
+async def run_meeting(guild, voice, actor):
+    try:
+        log.info("Собрание: старт, guild %s, войс %s", guild.id, voice.id)
+        meeting_channel_id = _config_id(guild, "meeting_channel", MEETING_CHANNEL_ID)
+        meeting_channel = guild.get_channel(meeting_channel_id) if meeting_channel_id else None
+        if meeting_channel is None:
+            log.warning("Собрание: канал пингов не найден (id %s), guild %s", meeting_channel_id, guild.id)
+        sent, total = await clan_announce(
+            guild, meeting_channel,
+            lambda mention: f"🚨 {mention} Собрание клана! Заходим в войс: 🔊 {voice.name}",
+            lambda member: f"🚨 {member.display_name}, собрание клана! Заходим в войс: 🔊 {voice.name}",
+            "Собрание")
         fields = [("Войс-канал", f"🔊 {voice.name} (`{voice.id}`)"),
                   ("Запустил", f"{actor} (`{actor.id}`)"),
-                  ("ЛС", f"Отправлено {sent} из {len(candidates)}")]
-        log.info("Собрание: ЛС отправлено %s из %s, guild %s", sent, len(candidates), guild.id)
+                  ("ЛС", f"Отправлено {sent} из {total}")]
         await send_staff_log(guild, make_log_embed("🚨 Собрание объявлено", discord.Color.red(), fields))
     except Exception:
         log.exception("Собрание: непредвиденная ошибка")
