@@ -93,6 +93,7 @@ MACHINE_ENDPOINTS = (
     "/api/update-staff",
     "/api/update-tickets",
     "/api/update-invites",
+    "/api/update-guilds",
     "/api/log",
 )
 
