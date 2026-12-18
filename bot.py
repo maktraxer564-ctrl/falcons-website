@@ -722,6 +722,26 @@ async def push_tickets(guild):
     except Exception:
         log.exception("push_tickets failed")
 
+async def push_guilds():
+    if not API_SECRET_KEY:
+        return False
+    try:
+        guilds = [{"id": str(g.id), "name": g.name, "members": g.member_count or 0}
+                  for g in bot.guilds]
+        timeout = aiohttp.ClientTimeout(total=20)
+        async with aiohttp.ClientSession(timeout=timeout) as s:
+            async with s.post(f"{WEBSITE_URL}/api/update-guilds",
+                              json={"guilds": guilds},
+                              headers=api_auth_headers()) as r:
+                if r.status != 200:
+                    log.error("update-guilds HTTP %s", r.status)
+                    return False
+                log.info("Website guilds updated: count=%s", len(guilds))
+                return True
+    except Exception:
+        log.exception("push_guilds failed")
+        return False
+
 async def fetch_members_via_gateway(guild):
     waiter = asyncio.Event()
     _chunk_waiters[guild.id] = waiter
@@ -773,6 +793,10 @@ async def refresh(guild):
 
 @tasks.loop(seconds=UPDATE_SECONDS)
 async def updater():
+    try:
+        await push_guilds()
+    except Exception:
+        log.exception("push_guilds failed")
     for guild in bot.guilds:
         try:
             await refresh(guild)
@@ -1182,6 +1206,7 @@ async def on_ready():
         players_roster_loop.start()
     await refresh_existing_recruitment_message()
     await refresh_existing_ticket_panel()
+    await push_guilds()
     for guild in bot.guilds:
         if GUILD_ID and guild.id == GUILD_ID:
             continue
@@ -3544,6 +3569,16 @@ async def setup_server(interaction,
         lines.append("")
         lines.append(f"Обновлено: {', '.join(saved)}")
     await interaction.response.send_message("\n".join(lines), ephemeral=True)
+
+@bot.tree.command(name="servers", description="Обновить список серверов на сайте")
+async def servers_command(interaction):
+    if not is_staff_interaction(interaction):
+        return await interaction.response.send_message("Нужны права стаффа.", ephemeral=True)
+    await interaction.response.defer(ephemeral=True)
+    ok = await push_guilds()
+    lines = [f"• **{g.name}** — {g.member_count or 0} уч." for g in bot.guilds]
+    head = "✅ Список серверов обновлён на сайте." if ok else "❌ Не удалось отправить на сайт."
+    await interaction.followup.send(head + "\n" + "\n".join(lines), ephemeral=True)
 
 @bot.tree.command(name="setup_tickets", description="Создать панель заявок PRDX")
 async def setup_tickets(interaction):
